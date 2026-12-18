@@ -273,7 +273,7 @@ void SongPreviewPopup::stopAndReleaseAudio() {
 
     if (m_pausedBgMusic) {
         if (auto engine = FMODAudioEngine::sharedEngine()) {
-            engine->resumeBackgroundMusic();
+            engine->resumeAllMusic();
         }
         m_pausedBgMusic = false;
     }
