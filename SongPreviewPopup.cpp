@@ -223,7 +223,7 @@ bool SongPreviewPopup::loadAudioStream() {
 
     if (Mod::get()->getSettingValue<bool>("pause-bg-music")) {
         m_savedBgVolume = engine->getBackgroundMusicVolume();
-        engine->pauseBackgroundMusic();
+        engine->pauseAllMusic(true);
         m_pausedBgMusic = true;
     }
 
