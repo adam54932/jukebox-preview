@@ -25,16 +25,21 @@ protected:
     bool m_isPlaying = false;
     bool m_isScrubbing = false;
     bool m_pausedBgMusic = false;
+    bool m_isMuted = false;
     float m_savedBgVolume = 1.0f;
+    float m_volume = 0.8f;
 
     std::shared_ptr<std::atomic<bool>> m_cancelScan;
 
     CCLabelBMFont* m_timeLabel = nullptr;
     CCLabelBMFont* m_dropLabel = nullptr;
     CCLabelBMFont* m_statusLabel = nullptr;
+    CCLabelBMFont* m_volumeLabel = nullptr;
     Slider* m_seekSlider = nullptr;
+    Slider* m_volumeSlider = nullptr;
     CCLayerColor* m_dropMarker = nullptr;
     CCMenuItemSpriteExtra* m_playPauseBtn = nullptr;
+    CCMenuItemSpriteExtra* m_muteBtn = nullptr;
     TextInput* m_jumpInput = nullptr;
 
     bool init(std::filesystem::path audioPath, std::string songTitle, std::string songKey);
@@ -44,6 +49,7 @@ protected:
     bool loadAudioStream();
     void stopAndReleaseAudio();
     void updatePlayPauseSprite();
+    void applyVolume();
     void updateTimeLabel(unsigned int currentMs);
     void updateDropMarker();
     void seekToMs(unsigned int targetMs);
@@ -56,6 +62,8 @@ protected:
     void onSetDrop(CCObject* sender);
     void onJumpToInput(CCObject* sender);
     void onSliderChanged(CCObject* sender);
+    void onVolumeChanged(CCObject* sender);
+    void onToggleMute(CCObject* sender);
 
     static std::string formatMs(unsigned int ms);
     static std::optional<unsigned int> parseTimestamp(std::string const& input);
