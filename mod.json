@@ -1,0 +1,43 @@
+{
+    "geode": "5.10.1",
+    "gd": {
+        "win": "2.2081"
+    },
+    "id": "local.jukebox-preview",
+    "name": "Jukebox Preview",
+    "version": "1.0.0",
+    "developer": "You",
+    "description": "Adds a Preview button with seeking and Jump to Drop right inside Jukebox's song list.",
+    "dependencies": {
+        "geode.node-ids": ">=v1.23.3",
+        "fleym.nongd": {
+            "version": ">=3.5.0",
+            "importance": "suggested"
+        }
+    },
+    "settings": {
+        "auto-detect-drop": {
+            "name": "Auto-Detect Drop",
+            "description": "Scans the audio file in the background to estimate the loudest energy spike (drop) and marks it on the seek bar.",
+            "type": "bool",
+            "default": true
+        },
+        "pause-bg-music": {
+            "name": "Pause Menu Music",
+            "description": "Automatically pauses Geometry Dash's background music while previewing a song.",
+            "type": "bool",
+            "default": true
+        },
+        "debug-logging": {
+            "name": "Debug Logging",
+            "description": "Logs matched Jukebox popup and button node IDs to the Geode console to help troubleshoot future Jukebox updates.",
+            "type": "bool",
+            "default": false
+        }
+    },
+    "tags": [
+        "music",
+        "utility",
+        "interface"
+    ]
+}
