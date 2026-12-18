@@ -1,10 +1,11 @@
 #include "SongPreviewPopup.hpp"
 #include <asp/fs/std.hpp>
 #include <Geode/Geode.hpp>
-#include <Geode/modify/MenuLayer.hpp>
+#include <Geode/ui/Label.hpp>
 #include <Geode/utils/file.hpp>
 #include <Geode/utils/string.hpp>
 #include <algorithm>
+#include <cctype>
 #include <filesystem>
 #include <typeinfo>
 #include <vector>
@@ -39,10 +40,15 @@ std::string collectRowText(CCNode* root) {
     std::string bestLabel;
     auto walk = [&](auto&& self, CCNode* n) -> void {
         if (!n) return;
-        if (auto lbl = typeinfo_cast<CCLabelBMFont*>(n)) {
+        if (auto lbl = typeinfo_cast<geode::Label*>(n)) {
+            std::string txt(lbl->getString());
+            if (txt.size() > bestLabel.size() && txt.size() >= 3) {
+                bestLabel = std::move(txt);
+            }
+        } else if (auto lbl = typeinfo_cast<CCLabelBMFont*>(n)) {
             std::string txt = lbl->getString() ? lbl->getString() : "";
             if (txt.size() > bestLabel.size() && txt.size() >= 3) {
-                bestLabel = txt;
+                bestLabel = std::move(txt);
             }
         }
         if (auto children = n->getChildren()) {
@@ -79,7 +85,10 @@ std::filesystem::path findBestMatchingAudioInJukebox(std::string const& rowTitle
     auto jukebox = Loader::get()->getLoadedMod("fleym.nongd");
     if (!jukebox) return {};
 
-    auto saveDir = jukebox->getSaveDir().toStdPath();
+    auto saveDirRes = jukebox->getSaveDir().toStdPath();
+    if (!saveDirRes) return {};
+    auto saveDir = saveDirRes.unwrap();
+
     std::vector<std::filesystem::path> roots;
     roots.push_back(saveDir / "nongs");
     roots.push_back(saveDir);
@@ -163,8 +172,6 @@ public:
             return;
         }
 
-        // If the song isn't downloaded into Jukebox yet, let the user know
-        // and offer picking a local audio file to preview immediately.
         geode::createQuickPopup(
             "Preview Song",
             fmt::format(
@@ -174,7 +181,7 @@ public:
             ),
             "Cancel",
             "Pick File",
-            [title](auto*, bool pickFile) {
+            [title](FLAlertLayer*, bool pickFile) {
                 if (!pickFile) return;
                 file::FilePickOptions opts;
                 opts.filters.push_back({
@@ -183,9 +190,11 @@ public:
                 });
                 async::spawn(
                     file::pick(file::PickMode::OpenFile, opts),
-                    [title](Result<std::optional<std::filesystem::path>> res) {
+                    [title](Result<std::optional<asp::fs::Path>> res) {
                         if (!res || !res.unwrap().has_value()) return;
-                        auto chosen = res.unwrap().value().toStdPath();
+                        auto chosenRes = res.unwrap().value().toStdPath();
+                        if (!chosenRes) return;
+                        auto chosen = chosenRes.unwrap();
                         std::string key = toLowerCopy(chosen.filename().string());
                         SongPreviewPopup::create(chosen, title, key)->show();
                     }
@@ -229,7 +238,6 @@ void injectButtonsInPopup(CCNode* popup) {
             }
         }
         if (auto children = node->getChildren()) {
-            // Snapshot to avoid mutating while iterating
             std::vector<CCNode*> list;
             list.reserve(children->count());
             for (auto child : CCArrayExt<CCNode*>(children)) {
