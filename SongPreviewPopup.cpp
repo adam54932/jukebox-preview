@@ -9,11 +9,12 @@
 #include <vector>
 
 namespace {
-constexpr float kPopupWidth = 340.f;
-constexpr float kPopupHeight = 225.f;
-constexpr float kSliderWidth = 230.f;
+constexpr float kPopupWidth = 370.f;
+constexpr float kPopupHeight = 250.f;
+constexpr float kSeekSliderScale = 1.0f;
+constexpr float kSeekBaseWidth = 200.f;
 constexpr unsigned int kSkipStepMs = 10000;
-constexpr int kMaxScanBytes = 256 * 1024; // Read in small chunks to keep RAM tiny
+constexpr int kMaxScanBytes = 256 * 1024;
 
 std::string savedDropKey(std::string const& songKey) {
     return "drop-ms-" + songKey;
@@ -54,16 +55,16 @@ bool SongPreviewPopup::init(
     m_songTitle = std::move(songTitle);
     m_songKey = std::move(songKey);
     m_cancelScan = std::make_shared<std::atomic<bool>>(false);
+    m_volume = std::clamp(Mod::get()->getSavedValue<float>("preview-volume", 0.8f), 0.f, 1.f);
 
-    if (m_songTitle.size() > 36) {
-        m_songTitle = m_songTitle.substr(0, 33) + "...";
+    if (m_songTitle.size() > 40) {
+        m_songTitle = m_songTitle.substr(0, 37) + "...";
     }
     this->setTitle(m_songTitle.empty() ? "Song Preview" : m_songTitle);
 
     auto contentSize = m_mainLayer->getContentSize();
     float cx = contentSize.width / 2.f;
 
-    // Load saved custom drop timestamp if the user pinned one previously
     if (!m_songKey.empty() && Mod::get()->hasSavedValue(savedDropKey(m_songKey))) {
         int64_t saved = Mod::get()->getSavedValue<int64_t>(savedDropKey(m_songKey), -1);
         if (saved >= 0) {
@@ -73,40 +74,40 @@ bool SongPreviewPopup::init(
         }
     }
 
-    // Status label
+    // Status line
     m_statusLabel = CCLabelBMFont::create("Loading stream...", "chatFont.fnt");
-    m_statusLabel->setScale(0.75f);
-    m_statusLabel->setPosition({ cx, contentSize.height - 46.f });
+    m_statusLabel->setScale(0.72f);
+    m_statusLabel->setPosition({ cx, contentSize.height - 44.f });
     m_mainLayer->addChild(m_statusLabel);
 
-    // Current / total time label
+    // Current / total time display
     m_timeLabel = CCLabelBMFont::create("00:00 / 00:00", "goldFont.fnt");
-    m_timeLabel->setScale(0.55f);
-    m_timeLabel->setPosition({ cx, contentSize.height - 70.f });
+    m_timeLabel->setScale(0.58f);
+    m_timeLabel->setPosition({ cx, contentSize.height - 68.f });
     m_mainLayer->addChild(m_timeLabel);
 
-    // Seek slider
+    // Seek bar
     m_seekSlider = Slider::create(
         this,
         menu_selector(SongPreviewPopup::onSliderChanged),
-        0.85f
+        kSeekSliderScale
     );
-    m_seekSlider->setPosition({ cx, contentSize.height - 96.f });
+    m_seekSlider->setPosition({ cx, contentSize.height - 92.f });
     m_seekSlider->setValue(0.f);
     m_seekSlider->updateBar();
     m_mainLayer->addChild(m_seekSlider);
 
-    // Gold drop marker positioned directly over the seek slider
-    m_dropMarker = CCLayerColor::create({ 255, 215, 0, 230 }, 3.f, 16.f);
+    // Gold drop marker tick on the seek bar
+    m_dropMarker = CCLayerColor::create({ 255, 215, 0, 235 }, 3.f, 16.f);
     m_dropMarker->ignoreAnchorPointForPosition(false);
     m_dropMarker->setAnchorPoint({ 0.5f, 0.5f });
-    m_dropMarker->setPosition({ cx, contentSize.height - 96.f });
+    m_dropMarker->setPosition({ cx, contentSize.height - 92.f });
     m_dropMarker->setVisible(false);
     m_mainLayer->addChild(m_dropMarker, 10);
 
-    // Playback transport controls (-10s | Play/Pause | +10s)
+    // Transport controls (-10s | Play/Pause | +10s)
     auto transportMenu = CCMenu::create();
-    transportMenu->setPosition({ cx, contentSize.height - 134.f });
+    transportMenu->setPosition({ cx, contentSize.height - 130.f });
     transportMenu->setContentSize({ 240.f, 40.f });
     transportMenu->setLayout(
         RowLayout::create()
@@ -116,10 +117,9 @@ bool SongPreviewPopup::init(
 
     auto backSpr = ButtonSprite::create("-10s", "goldFont.fnt", "GJ_button_04.png", 0.7f);
     backSpr->setScale(0.65f);
-    auto backBtn = CCMenuItemSpriteExtra::create(
+    transportMenu->addChild(CCMenuItemSpriteExtra::create(
         backSpr, this, menu_selector(SongPreviewPopup::onSkipBack)
-    );
-    transportMenu->addChild(backBtn);
+    ));
 
     auto playSpr = CCSprite::createWithSpriteFrameName("GJ_pauseBtn_001.png");
     if (!playSpr) {
@@ -133,18 +133,47 @@ bool SongPreviewPopup::init(
 
     auto fwdSpr = ButtonSprite::create("+10s", "goldFont.fnt", "GJ_button_04.png", 0.7f);
     fwdSpr->setScale(0.65f);
-    auto fwdBtn = CCMenuItemSpriteExtra::create(
+    transportMenu->addChild(CCMenuItemSpriteExtra::create(
         fwdSpr, this, menu_selector(SongPreviewPopup::onSkipForward)
-    );
-    transportMenu->addChild(fwdBtn);
+    ));
 
     transportMenu->updateLayout();
     m_mainLayer->addChild(transportMenu);
 
-    // Drop & manual jump controls row
+    // Volume row (Mute button | Volume Slider | Percentage label)
+    auto volMenu = CCMenu::create();
+    volMenu->setPosition({ cx - 102.f, contentSize.height - 166.f });
+    volMenu->setContentSize({ 50.f, 28.f });
+    auto muteSpr = ButtonSprite::create("Vol", "goldFont.fnt", "GJ_button_04.png", 0.65f);
+    muteSpr->setScale(0.52f);
+    m_muteBtn = CCMenuItemSpriteExtra::create(
+        muteSpr, this, menu_selector(SongPreviewPopup::onToggleMute)
+    );
+    volMenu->addChild(m_muteBtn);
+    m_mainLayer->addChild(volMenu);
+
+    m_volumeSlider = Slider::create(
+        this,
+        menu_selector(SongPreviewPopup::onVolumeChanged),
+        0.72f
+    );
+    m_volumeSlider->setPosition({ cx, contentSize.height - 166.f });
+    m_volumeSlider->setValue(m_volume);
+    m_volumeSlider->updateBar();
+    m_mainLayer->addChild(m_volumeSlider);
+
+    m_volumeLabel = CCLabelBMFont::create(
+        fmt::format("{}%", static_cast<int>(std::round(m_volume * 100.f))).c_str(),
+        "bigFont.fnt"
+    );
+    m_volumeLabel->setScale(0.38f);
+    m_volumeLabel->setPosition({ cx + 106.f, contentSize.height - 166.f });
+    m_mainLayer->addChild(m_volumeLabel);
+
+    // Drop & manual timestamp jump row
     auto dropMenu = CCMenu::create();
-    dropMenu->setPosition({ cx, 50.f });
-    dropMenu->setContentSize({ 310.f, 34.f });
+    dropMenu->setPosition({ cx, 48.f });
+    dropMenu->setContentSize({ 330.f, 34.f });
     dropMenu->setLayout(
         RowLayout::create()
             ->setGap(8.f)
@@ -153,19 +182,17 @@ bool SongPreviewPopup::init(
 
     auto dropBtnSpr = ButtonSprite::create("Drop", "goldFont.fnt", "GJ_button_01.png", 0.7f);
     dropBtnSpr->setScale(0.62f);
-    auto dropBtn = CCMenuItemSpriteExtra::create(
+    dropMenu->addChild(CCMenuItemSpriteExtra::create(
         dropBtnSpr, this, menu_selector(SongPreviewPopup::onJumpToDrop)
-    );
-    dropMenu->addChild(dropBtn);
+    ));
 
     auto setDropSpr = ButtonSprite::create("Set Drop", "bigFont.fnt", "GJ_button_05.png", 0.65f);
     setDropSpr->setScale(0.58f);
-    auto setDropBtn = CCMenuItemSpriteExtra::create(
+    dropMenu->addChild(CCMenuItemSpriteExtra::create(
         setDropSpr, this, menu_selector(SongPreviewPopup::onSetDrop)
-    );
-    dropMenu->addChild(setDropBtn);
+    ));
 
-    m_jumpInput = TextInput::create(74.f, "01:12");
+    m_jumpInput = TextInput::create(76.f, "01:12");
     m_jumpInput->setCommonFilter(CommonFilter::Uint);
     m_jumpInput->setFilter("0123456789:");
     m_jumpInput->setMaxCharCount(7);
@@ -174,24 +201,21 @@ bool SongPreviewPopup::init(
 
     auto goSpr = ButtonSprite::create("Go", "bigFont.fnt", "GJ_button_02.png", 0.65f);
     goSpr->setScale(0.6f);
-    auto goBtn = CCMenuItemSpriteExtra::create(
+    dropMenu->addChild(CCMenuItemSpriteExtra::create(
         goSpr, this, menu_selector(SongPreviewPopup::onJumpToInput)
-    );
-    dropMenu->addChild(goBtn);
+    ));
 
     dropMenu->updateLayout();
     m_mainLayer->addChild(dropMenu);
 
-    // Drop indicator caption
     m_dropLabel = CCLabelBMFont::create(
         m_hasDrop ? fmt::format("Saved drop: {}", formatMs(m_dropMs)).c_str() : "Drop: scanning...",
         "chatFont.fnt"
     );
-    m_dropLabel->setScale(0.68f);
-    m_dropLabel->setPosition({ cx, 20.f });
+    m_dropLabel->setScale(0.66f);
+    m_dropLabel->setPosition({ cx, 18.f });
     m_mainLayer->addChild(m_dropLabel);
 
-    // Start streaming the song file
     if (!loadAudioStream()) {
         m_statusLabel->setString("Could not open audio file.");
         m_dropLabel->setString("File missing or unsupported format");
@@ -249,15 +273,30 @@ bool SongPreviewPopup::loadAudioStream() {
         return false;
     }
 
-    float targetVol = std::clamp(m_savedBgVolume > 0.f ? m_savedBgVolume : 0.8f, 0.05f, 1.0f);
-    m_channel->setVolume(targetVol);
     m_isPlaying = true;
+    applyVolume();
 
     m_statusLabel->setString(m_audioPath.filename().string().c_str());
     updatePlayPauseSprite();
     updateTimeLabel(0);
     updateDropMarker();
     return true;
+}
+
+void SongPreviewPopup::applyVolume() {
+    float effective = m_isMuted ? 0.f : m_volume;
+    if (m_channel) {
+        m_channel->setVolume(effective);
+    }
+    if (m_volumeLabel) {
+        if (m_isMuted) {
+            m_volumeLabel->setString("Mute");
+        } else {
+            m_volumeLabel->setString(
+                fmt::format("{}%", static_cast<int>(std::round(m_volume * 100.f))).c_str()
+            );
+        }
+    }
 }
 
 void SongPreviewPopup::stopAndReleaseAudio() {
@@ -325,7 +364,7 @@ void SongPreviewPopup::updateDropMarker() {
     }
     float ratio = std::clamp(static_cast<float>(m_dropMs) / static_cast<float>(m_lengthMs), 0.f, 1.f);
     float sliderX = m_seekSlider->getPositionX();
-    float barHalf = (kSliderWidth * 0.85f) / 2.f;
+    float barHalf = (kSeekBaseWidth * kSeekSliderScale) / 2.f;
     m_dropMarker->setPositionX(sliderX - barHalf + ratio * (barHalf * 2.f));
     m_dropMarker->setVisible(true);
 }
@@ -413,6 +452,19 @@ void SongPreviewPopup::onSliderChanged(CCObject*) {
     m_isScrubbing = false;
 }
 
+void SongPreviewPopup::onVolumeChanged(CCObject*) {
+    if (!m_volumeSlider) return;
+    m_volume = std::clamp(m_volumeSlider->getValue(), 0.f, 1.f);
+    m_isMuted = (m_volume <= 0.001f);
+    Mod::get()->setSavedValue<float>("preview-volume", m_volume);
+    applyVolume();
+}
+
+void SongPreviewPopup::onToggleMute(CCObject*) {
+    m_isMuted = !m_isMuted;
+    applyVolume();
+}
+
 void SongPreviewPopup::startDropDetection() {
     auto engine = FMODAudioEngine::sharedEngine();
     if (!engine || !engine->m_system || m_lengthMs < 15000) {
@@ -458,9 +510,7 @@ void SongPreviewPopup::startDropDetection() {
 
         int bytesPerSample = bits / 8;
         int frameSize = bytesPerSample * channels;
-        double bytesPerSecond = static_cast<double>(sampleRate) * frameSize;
 
-        // Bucket energy into 2-second windows
         std::vector<double> bucketEnergy;
         std::vector<uint8_t> buf(kMaxScanBytes);
         double accum = 0.0;
@@ -486,7 +536,6 @@ void SongPreviewPopup::startDropDetection() {
                     }
                 }
             } else {
-                // Fallback byte amplitude estimate for uncommon PCM formats
                 for (unsigned int i = 0; i < readBytes; i += frameSize) {
                     double norm = (static_cast<double>(buf[i]) - 128.0) / 128.0;
                     accum += norm * norm;
@@ -499,7 +548,6 @@ void SongPreviewPopup::startDropDetection() {
             }
 
             if (r == FMOD_ERR_FILE_EOF) break;
-            (void)bytesPerSecond;
         }
 
         scanSound->release();
@@ -507,7 +555,6 @@ void SongPreviewPopup::startDropDetection() {
 
         if (cancel->load() || bucketEnergy.size() < 6) return;
 
-        // Look for the strongest upward RMS energy jump after the intro
         size_t startBucket = std::min<size_t>(std::max<size_t>(3, bucketEnergy.size() / 10), bucketEnergy.size() - 2);
         size_t bestBucket = startBucket;
         double bestScore = -1.0;
@@ -516,7 +563,6 @@ void SongPreviewPopup::startDropDetection() {
             double before = (bucketEnergy[i - 1] + bucketEnergy[i - 2] + bucketEnergy[i - 3]) / 3.0;
             double after = (bucketEnergy[i] + bucketEnergy[i + 1]) / 2.0;
             double jump = after - before;
-            // Weight both jump sharpness and overall loudness
             double score = jump * 1.6 + after * 0.4;
             if (score > bestScore) {
                 bestScore = score;
