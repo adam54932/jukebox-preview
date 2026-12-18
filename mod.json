@@ -1,7 +1,7 @@
 {
-    "geode": "5.10.1",
+    "geode": "6.1.0",
     "gd": {
-        "win": "2.2081"
+        "win": "2.2091"
     },
     "id": "local.jukebox-preview",
     "name": "Jukebox Preview",
