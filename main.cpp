@@ -1,5 +1,5 @@
 #include "SongPreviewPopup.hpp"
-
+#include <asp/fs/std.hpp>
 #include <Geode/Geode.hpp>
 #include <Geode/modify/MenuLayer.hpp>
 #include <Geode/utils/file.hpp>
@@ -79,7 +79,7 @@ std::filesystem::path findBestMatchingAudioInJukebox(std::string const& rowTitle
     auto jukebox = Loader::get()->getLoadedMod("fleym.nongd");
     if (!jukebox) return {};
 
-    auto saveDir = jukebox->getSaveDir();
+    auto saveDir = jukebox->getSaveDir().toStdPath();
     std::vector<std::filesystem::path> roots;
     roots.push_back(saveDir / "nongs");
     roots.push_back(saveDir);
@@ -185,7 +185,7 @@ public:
                     file::pick(file::PickMode::OpenFile, opts),
                     [title](Result<std::optional<std::filesystem::path>> res) {
                         if (!res || !res.unwrap().has_value()) return;
-                        auto chosen = res.unwrap().value();
+                        auto chosen = res.unwrap().value().toStdPath();
                         std::string key = toLowerCopy(chosen.filename().string());
                         SongPreviewPopup::create(chosen, title, key)->show();
                     }
