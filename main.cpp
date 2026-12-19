@@ -10,6 +10,7 @@
 #include <fstream>
 #include <sstream>
 #include <typeinfo>
+#include <unordered_map>
 #include <vector>
 
 using namespace geode::prelude;
@@ -71,68 +72,116 @@ std::vector<std::string> tokenize(std::string const& text) {
         if (std::isalnum(ch)) {
             current.push_back(static_cast<char>(ch));
         } else if (!current.empty()) {
-            if (current.size() >= 3) {
+            if (current.size() >= 2) {
                 tokens.push_back(current);
             }
             current.clear();
         }
     }
-    if (current.size() >= 3) {
+    if (current.size() >= 2) {
         tokens.push_back(current);
     }
     return tokens;
 }
 
-std::filesystem::path findFromJsonValue(
-    matjson::Value const& val,
-    std::vector<std::string> const& tokens,
-    std::filesystem::path const& saveDir
+int scoreMatch(std::string const& haystack, std::vector<std::string> const& tokens) {
+    if (haystack.empty() || tokens.empty()) return 0;
+    std::string lower = toLowerCopy(haystack);
+    int score = 0;
+    for (auto const& tok : tokens) {
+        if (lower.find(tok) != std::string::npos) {
+            score += static_cast<int>(tok.size());
+        }
+    }
+    return score;
+}
+
+std::filesystem::path resolveAudioCandidate(
+    std::string const& rawRef,
+    std::filesystem::path const& saveDir,
+    std::unordered_map<std::string, std::filesystem::path> const& stemMap
 ) {
-    if (val.isObject()) {
-        // Check if this object describes a song whose name matches our row tokens
-        std::string nameField;
-        std::string fileField;
-        for (auto const& [k, v] : val) {
-            auto lk = toLowerCopy(k);
-            if (v.isString()) {
-                auto s = v.asString().unwrapOr("");
-                if (lk == "name" || lk == "songname" || lk == "song_name" || lk == "title") {
-                    nameField = s;
-                } else if (lk == "path" || lk == "filename" || lk == "file") {
-                    fileField = s;
-                }
-            }
-        }
+    if (rawRef.empty()) return {};
+    std::error_code ec;
 
-        if (!nameField.empty() && !fileField.empty()) {
-            std::string lowerName = toLowerCopy(nameField);
-            int hits = 0;
-            for (auto const& tok : tokens) {
-                if (lowerName.find(tok) != std::string::npos) ++hits;
-            }
-            if (hits > 0) {
-                std::filesystem::path candidate(fileField);
-                std::error_code ec;
-                if (std::filesystem::exists(candidate, ec)) return candidate;
-                if (std::filesystem::exists(saveDir / candidate, ec)) return saveDir / candidate;
-                if (std::filesystem::exists(saveDir / "nongs" / candidate, ec)) return saveDir / "nongs" / candidate;
-            }
-        }
+    std::filesystem::path candidate(rawRef);
+    if (isAudioExtension(candidate)) {
+        if (std::filesystem::exists(candidate, ec)) return candidate;
+        if (std::filesystem::exists(saveDir / candidate, ec)) return saveDir / candidate;
+        if (std::filesystem::exists(saveDir / "nongs" / candidate, ec)) return saveDir / "nongs" / candidate;
+    }
 
-        for (auto const& [k, v] : val) {
-            auto found = findFromJsonValue(v, tokens, saveDir);
-            if (!found.empty()) return found;
-        }
-    } else if (val.isArray()) {
-        for (auto const& item : val) {
-            auto found = findFromJsonValue(item, tokens, saveDir);
-            if (!found.empty()) return found;
-        }
+    // Match by stem or filename against indexed files inside Jukebox's nongs/ folder
+    std::string key = toLowerCopy(candidate.stem().string());
+    if (auto it = stemMap.find(key); it != stemMap.end()) {
+        return it->second;
+    }
+    std::string fullKey = toLowerCopy(rawRef);
+    if (auto it = stemMap.find(fullKey); it != stemMap.end()) {
+        return it->second;
     }
     return {};
 }
 
+void searchJsonForBestAudio(
+    matjson::Value const& val,
+    std::string const& parentKey,
+    std::vector<std::string> const& tokens,
+    std::filesystem::path const& saveDir,
+    std::unordered_map<std::string, std::filesystem::path> const& stemMap,
+    std::filesystem::path& bestPath,
+    int& bestScore
+) {
+    if (val.isObject()) {
+        std::string textBlob;
+        std::vector<std::string> fileRefs;
+        if (!parentKey.empty()) fileRefs.push_back(parentKey);
+
+        for (auto const& [k, v] : val) {
+            auto lk = toLowerCopy(k);
+            if (v.isString()) {
+                auto s = v.asString().unwrapOr("");
+                if (lk == "name" || lk == "songname" || lk == "song_name" || lk == "title"
+                    || lk == "artist" || lk == "author" || lk == "levelname" || lk == "level_name") {
+                    textBlob += " " + s;
+                } else if (lk == "path" || lk == "filepath" || lk == "file_path"
+                    || lk == "filename" || lk == "file_name" || lk == "file"
+                    || lk == "localpath" || lk == "uniqueid" || lk == "unique_id" || lk == "id") {
+                    fileRefs.push_back(s);
+                }
+            } else if (v.isObject() && lk == "metadata") {
+                for (auto const& [mk, mv] : v) {
+                    if (mv.isString()) {
+                        textBlob += " " + mv.asString().unwrapOr("");
+                    }
+                }
+            }
+        }
+
+        int score = scoreMatch(textBlob, tokens);
+        if (score > bestScore) {
+            for (auto const& ref : fileRefs) {
+                auto resolved = resolveAudioCandidate(ref, saveDir, stemMap);
+                if (!resolved.empty()) {
+                    bestScore = score;
+                    bestPath = resolved;
+                    break;
+                }
+            }
+        }
+
+        for (auto const& [k, v] : val) {
+            searchJsonForBestAudio(v, k, tokens, saveDir, stemMap, bestPath, bestScore);
+        }
+    } else if (val.isArray()) {
+        for (auto const& item : val) {
+            searchJsonForBestAudio(item, "", tokens, saveDir, stemMap, bestPath, bestScore);
+        }
+    }
+}
+
 std::filesystem::path findBestMatchingAudioInJukebox(std::string const& rowTitle) {
+    bool debug = Mod::get()->getSettingValue<bool>("debug-logging");
     auto jukebox = Loader::get()->getLoadedMod("fleym.nongd");
     if (!jukebox) return {};
 
@@ -142,10 +191,26 @@ std::filesystem::path findBestMatchingAudioInJukebox(std::string const& rowTitle
     auto tokens = tokenize(rowTitle);
 
     std::error_code ec;
+    if (!std::filesystem::exists(saveDir, ec)) return {};
 
-    // 1. Check Jukebox's saved JSON files (handles hashed/ID filenames)
-    if (!tokens.empty() && std::filesystem::exists(saveDir, ec)) {
-        for (auto const& entry : std::filesystem::directory_iterator(saveDir, ec)) {
+    // Index all audio files inside Jukebox's save folder once per lookup
+    std::unordered_map<std::string, std::filesystem::path> stemMap;
+    for (auto const& entry : std::filesystem::recursive_directory_iterator(saveDir, ec)) {
+        if (!entry.is_regular_file(ec) || !isAudioExtension(entry.path())) continue;
+        stemMap[toLowerCopy(entry.path().stem().string())] = entry.path();
+        stemMap[toLowerCopy(entry.path().filename().string())] = entry.path();
+    }
+
+    if (debug) {
+        log::info("[Jukebox Preview] Looking for row='{}' in '{}' ({} audio files)", rowTitle, saveDir.string(), stemMap.size());
+    }
+
+    std::filesystem::path bestPath;
+    int bestScore = 0;
+
+    // 1. Scan all JSON metadata files recursively inside Jukebox's save folder
+    if (!tokens.empty()) {
+        for (auto const& entry : std::filesystem::recursive_directory_iterator(saveDir, ec)) {
             if (!entry.is_regular_file(ec)) continue;
             if (toLowerCopy(entry.path().extension().string()) != ".json") continue;
 
@@ -154,41 +219,21 @@ std::filesystem::path findBestMatchingAudioInJukebox(std::string const& rowTitle
             std::stringstream ss;
             ss << ifs.rdbuf();
             auto parsed = matjson::parse(ss.str());
-            if (parsed) {
-                auto found = findFromJsonValue(parsed.unwrap(), tokens, saveDir);
-                if (!found.empty() && isAudioExtension(found)) {
-                    return found;
-                }
-            }
+            if (!parsed) continue;
+
+            searchJsonForBestAudio(parsed.unwrap(), "", tokens, saveDir, stemMap, bestPath, bestScore);
         }
     }
 
-    // 2. Fallback: scan Jukebox's nongs/ and save folder directly by filename
-    std::vector<std::filesystem::path> roots;
-    roots.push_back(saveDir / "nongs");
-    roots.push_back(saveDir);
-
-    std::filesystem::path bestPath;
-    int bestScore = 0;
-
-    for (auto const& root : roots) {
-        if (!std::filesystem::exists(root, ec)) continue;
-        for (auto const& entry : std::filesystem::recursive_directory_iterator(root, ec)) {
-            if (!entry.is_regular_file(ec) || !isAudioExtension(entry.path())) continue;
-
-            std::string stem = toLowerCopy(entry.path().stem().string());
-            int score = 0;
-            for (auto const& tok : tokens) {
-                if (stem.find(tok) != std::string::npos) {
-                    ++score;
-                }
-            }
+    // 2. Fallback: direct filename match against indexed audio files
+    if (bestPath.empty() && !tokens.empty()) {
+        for (auto const& [stem, path] : stemMap) {
+            int score = scoreMatch(stem, tokens);
             if (score > bestScore) {
                 bestScore = score;
-                bestPath = entry.path();
+                bestPath = path;
             }
         }
-        if (!bestPath.empty()) break;
     }
 
     // 3. Fallback: if the row title contains a numeric GD Song ID, check GD's local songs
@@ -210,6 +255,9 @@ std::filesystem::path findBestMatchingAudioInJukebox(std::string const& rowTitle
         }
     }
 
+    if (debug) {
+        log::info("[Jukebox Preview] Best match for '{}': '{}' (score={})", rowTitle, bestPath.string(), bestScore);
+    }
     return bestPath;
 }
 
