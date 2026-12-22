@@ -1,6 +1,7 @@
 #include "SongPreviewPopup.hpp"
 
 #include <Geode/utils/string.hpp>
+#include <fmod_errors.h>
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -15,6 +16,11 @@ constexpr float kSeekSliderScale = 1.0f;
 constexpr float kSeekBaseWidth = 200.f;
 constexpr unsigned int kSkipStepMs = 10000;
 constexpr int kMaxScanBytes = 256 * 1024;
+
+std::string pathToUtf8(std::filesystem::path const& path) {
+    auto u8 = path.u8string();
+    return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
+}
 
 std::string savedDropKey(std::string const& songKey) {
     return "drop-ms-" + songKey;
@@ -61,6 +67,9 @@ bool SongPreviewPopup::init(
         m_songTitle = m_songTitle.substr(0, 37) + "...";
     }
     this->setTitle(m_songTitle.empty() ? "Song Preview" : m_songTitle);
+    if (m_title) {
+        m_title->setLimitLabelWidth(320.f, 0.68f, 0.32f);
+    }
 
     auto contentSize = m_mainLayer->getContentSize();
     float cx = contentSize.width / 2.f;
@@ -125,11 +134,13 @@ bool SongPreviewPopup::init(
     if (!playSpr) {
         playSpr = CCSprite::createWithSpriteFrameName("GJ_playBtn2_001.png");
     }
-    playSpr->setScale(0.62f);
-    m_playPauseBtn = CCMenuItemSpriteExtra::create(
-        playSpr, this, menu_selector(SongPreviewPopup::onPlayPause)
-    );
-    transportMenu->addChild(m_playPauseBtn);
+    if (playSpr) {
+        playSpr->setScale(0.62f);
+        m_playPauseBtn = CCMenuItemSpriteExtra::create(
+            playSpr, this, menu_selector(SongPreviewPopup::onPlayPause)
+        );
+        transportMenu->addChild(m_playPauseBtn);
+    }
 
     auto fwdSpr = ButtonSprite::create("+10s", "goldFont.fnt", "GJ_button_04.png", 0.7f);
     fwdSpr->setScale(0.65f);
@@ -193,7 +204,6 @@ bool SongPreviewPopup::init(
     ));
 
     m_jumpInput = TextInput::create(76.f, "01:12");
-    m_jumpInput->setCommonFilter(CommonFilter::Uint);
     m_jumpInput->setFilter("0123456789:");
     m_jumpInput->setMaxCharCount(7);
     m_jumpInput->setScale(0.85f);
@@ -217,8 +227,6 @@ bool SongPreviewPopup::init(
     m_mainLayer->addChild(m_dropLabel);
 
     if (!loadAudioStream()) {
-        m_statusLabel->setString("Could not open audio file.");
-        m_dropLabel->setString("File missing or unsupported format");
         return true;
     }
 
@@ -237,21 +245,19 @@ bool SongPreviewPopup::init(
 bool SongPreviewPopup::loadAudioStream() {
     std::error_code ec;
     if (m_audioPath.empty() || !std::filesystem::exists(m_audioPath, ec)) {
+        m_statusLabel->setString(fmt::format("Missing: {}", m_audioPath.filename().string()).c_str());
+        m_dropLabel->setString("File not found on disk");
         return false;
     }
 
     auto engine = FMODAudioEngine::sharedEngine();
     if (!engine || !engine->m_system) {
+        m_statusLabel->setString("FMOD audio engine unavailable.");
+        m_dropLabel->setString("Try restarting Geometry Dash");
         return false;
     }
 
-    if (Mod::get()->getSettingValue<bool>("pause-bg-music")) {
-        m_savedBgVolume = engine->getBackgroundMusicVolume();
-        engine->pauseAllMusic(true);
-        m_pausedBgMusic = true;
-    }
-
-    std::string utf8Path = m_audioPath.string();
+    std::string utf8Path = pathToUtf8(m_audioPath);
     FMOD_RESULT res = engine->m_system->createSound(
         utf8Path.c_str(),
         FMOD_CREATESTREAM | FMOD_LOOP_NORMAL,
@@ -259,7 +265,20 @@ bool SongPreviewPopup::loadAudioStream() {
         &m_sound
     );
     if (res != FMOD_OK || !m_sound) {
+        // Fallback: try non-streaming FMOD_DEFAULT in case codec rejects streaming
+        res = engine->m_system->createSound(
+            utf8Path.c_str(),
+            FMOD_DEFAULT | FMOD_LOOP_NORMAL,
+            nullptr,
+            &m_sound
+        );
+    }
+    if (res != FMOD_OK || !m_sound) {
         m_sound = nullptr;
+        m_statusLabel->setString(
+            fmt::format("FMOD err {}: {}", static_cast<int>(res), m_audioPath.filename().string()).c_str()
+        );
+        m_dropLabel->setString(FMOD_ErrorString(res));
         return false;
     }
 
@@ -270,7 +289,17 @@ bool SongPreviewPopup::loadAudioStream() {
         m_sound->release();
         m_sound = nullptr;
         m_channel = nullptr;
+        m_statusLabel->setString(
+            fmt::format("Play err {}: {}", static_cast<int>(res), m_audioPath.filename().string()).c_str()
+        );
+        m_dropLabel->setString(FMOD_ErrorString(res));
         return false;
+    }
+
+    if (Mod::get()->getSettingValue<bool>("pause-bg-music")) {
+        m_savedBgVolume = engine->getBackgroundMusicVolume();
+        engine->pauseAllMusic(true);
+        m_pausedBgMusic = true;
     }
 
     m_isPlaying = true;
@@ -474,7 +503,7 @@ void SongPreviewPopup::startDropDetection() {
 
     WeakRef<SongPreviewPopup> self = this;
     auto cancel = m_cancelScan;
-    auto pathStr = m_audioPath.string();
+    auto pathStr = pathToUtf8(m_audioPath);
     auto totalMs = m_lengthMs;
 
     std::thread([self, cancel, pathStr, totalMs]() {
@@ -510,6 +539,11 @@ void SongPreviewPopup::startDropDetection() {
 
         int bytesPerSample = bits / 8;
         int frameSize = bytesPerSample * channels;
+        if (bytesPerSample <= 0 || frameSize <= 0) {
+            scanSound->release();
+            sys->release();
+            return;
+        }
 
         std::vector<double> bucketEnergy;
         std::vector<uint8_t> buf(kMaxScanBytes);
