@@ -135,10 +135,16 @@ bool SongPreviewPopup::init(
         playSpr = CCSprite::createWithSpriteFrameName("GJ_playBtn2_001.png");
     }
     if (playSpr) {
-        playSpr->setScale(0.62f);
+        constexpr float kPlayPauseTargetSize = 36.f;
+        auto sz = playSpr->getContentSize();
+        float maxDim = std::max(sz.width, sz.height);
+        if (maxDim > 0.f) {
+            playSpr->setScale(kPlayPauseTargetSize / maxDim);
+        }
         m_playPauseBtn = CCMenuItemSpriteExtra::create(
             playSpr, this, menu_selector(SongPreviewPopup::onPlayPause)
         );
+        m_playPauseBtn->setContentSize({ kPlayPauseTargetSize, kPlayPauseTargetSize });
         transportMenu->addChild(m_playPauseBtn);
     }
 
@@ -376,8 +382,15 @@ void SongPreviewPopup::updatePlayPauseSprite() {
     if (!m_playPauseBtn) return;
     auto frameName = m_isPlaying ? "GJ_pauseBtn_001.png" : "GJ_playBtn2_001.png";
     if (auto spr = CCSprite::createWithSpriteFrameName(frameName)) {
-        spr->setScale(0.62f);
+        constexpr float kPlayPauseTargetSize = 36.f;
+        auto sz = spr->getContentSize();
+        float maxDim = std::max(sz.width, sz.height);
+        if (maxDim > 0.f) {
+            spr->setScale(kPlayPauseTargetSize / maxDim);
+        }
         m_playPauseBtn->setNormalImage(spr);
+        m_playPauseBtn->updateSprite();
+        m_playPauseBtn->setContentSize({ kPlayPauseTargetSize, kPlayPauseTargetSize });
     }
 }
 
